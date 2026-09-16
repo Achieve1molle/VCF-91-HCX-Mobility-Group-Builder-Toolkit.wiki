@@ -2,81 +2,246 @@ Welcome to the VCF-91-HCX-Mobility-Group-Builder-Toolkit- wiki!
 
 # VCF 9.1 HCX Mobility Group Builder Toolkit Rev 2.2 Wiki
 
-Operational and technical reference for `VCF_9_1_HCX_Mobility_Group_Builder_Toolkit_Rev_2.2.ps1`.
+Detailed operator and technical reference for `VCF_9_1_HCX_Mobility_Group_Builder_Toolkit_Rev_2.2.ps1`.
 
-## Scope
+## Rev 2.2 Feature Summary
 
-The toolkit prepares HCX 9.1 Mobility Group drafts in a VMware Cloud Foundation 9 environment. It combines source workload discovery, automatic vTPM detection, destination placement, storage-policy handling, disk-format selection, optional bulk network mapping, Phase I validation, CSV handoff, Phase II restoration, multi-group payload construction, evidence generation, and HCX draft submission.
+- **Automatic vTPM detection:** Source vCenter is authoritative; no vTPM input column is required.
+- **vTPM-aware storage policy:** Separate standard and vTPM policies, effective per-VM visibility, and protected overrides.
+- **Password resiliency:** Credentials remain available while the application is open and are purged on close.
+- **Optional network-mapping CSV:** Validated source-to-destination mappings can be loaded before or after VM import.
+- **Mapping precedence:** Per-VM Override, Imported Mapping, Automatic Exact Match, then Unresolved.
+- **Detailed import reporting:** Scrollable, virtualized, color-coded findings for large VM batches.
+- **Same format as source:** Default disk behavior in Phase I, CSV handoff, and Phase II.
+- **Expanded Phase II storage controls:** Optional global changes plus per-VM datastore, policy, and disk overrides.
+- **Improved Phase II navigation:** Collapsed optional settings, expanded grid, independent scrollbars, virtualization, and frozen identifiers.
+- **Run-folder organization:** Logs, transcripts, debug data, payloads, requests, responses, and placement audits remain grouped by execution.
+- **HCX authentication resiliency:** Refresh before submission and one retry after authorization failure.
 
-The toolkit does not replace application approval, capacity planning, backup verification, routing validation, change approval, rollback planning, or post-migration testing.
 
-## Architecture
+## Detailed Architecture and Wire Workflow
+
+This wire-style sequence presents the interacting systems as lifelines and documents request, response, optional, alternate, loop, validation, retry, and shutdown paths from application launch through HCX draft review.
 
 ```mermaid
-flowchart LR
-    A[Connect to HCX and both vCenters] --> B[Discover topology and inventory]
-    B --> C[Phase I import VMs]
-    C --> D[Optional network mapping CSV]
-    D --> E[Automatic vTPM and NIC discovery]
-    E --> F[Apply defaults and per-VM overrides]
-    F --> G[Validate and export Phase I CSV]
-    G --> H[Phase II import and restore]
-    H --> I[Optional destination revisions]
-    I --> J[Validate and preview all groups]
-    J --> K[Confirm and save HCX drafts]
+sequenceDiagram
+    autonumber
+    actor Operator as Migration Operator
+    participant Toolkit as Automation Host / Rev 2.2 Toolkit
+    participant HCX as Source HCX Manager 9.1
+    participant SrcVC as Source vCenter
+    participant DstVC as Destination vCenter
+    participant Repo as Per-Run Evidence Repository
+
+    rect rgb(245, 242, 255)
+        Note over Operator,Repo: Application startup, prerequisite validation, and secure connection
+        Operator->>Toolkit: Launch PowerShell 7 WPF application in STA mode
+        Toolkit->>Toolkit: Validate PowerShell, STA, WPF, and VCF.PowerCLI
+        Toolkit->>Repo: Create timestamped run folder, log, transcript, and Debug-Artifacts
+        Operator->>Toolkit: Enter or load HCX and vCenter connection details
+        Note over Operator,Toolkit: Passwords remain only while the application is open and are purged on close
+        Toolkit->>HCX: Authenticate through HCX REST
+        HCX-->>Toolkit: Authenticated session and authorization state
+        Toolkit->>SrcVC: Connect to source vCenter
+        SrcVC-->>Toolkit: Source vCenter session
+        Toolkit->>DstVC: Connect to destination vCenter
+        DstVC-->>Toolkit: Destination vCenter session
+        Toolkit->>HCX: Discover topology, site pair, direction, and Service Mesh
+        HCX-->>Toolkit: Current-session migration topology
+        Toolkit->>SrcVC: Retrieve VM inventory and source placement
+        SrcVC-->>Toolkit: VMs, power state, compute, folders, datastores, and hardware
+        Toolkit->>DstVC: Retrieve destination placement and policy inventory
+        DstVC-->>Toolkit: Hosts, clusters, datastores, StoragePods, folders, networks, and SPBM policies
+    end
+
+    rect rgb(237, 245, 255)
+        Note over Operator,Repo: Phase I - Prepare and validate Mobility Group input
+        opt Source and destination network names differ
+            Operator->>Toolkit: Import optional network-mapping CSV
+            Toolkit->>DstVC: Resolve each destination network name against live inventory
+            DstVC-->>Toolkit: Destination name, ID, and entity type
+            alt Mapping CSV is valid
+                Toolkit->>Toolkit: Activate case-insensitive source-to-destination mapping table
+                Toolkit-->>Operator: Report imported and applied mapping counts
+            else Missing, duplicate, conflicting, unresolved, or ambiguous mapping
+                Toolkit-->>Operator: Reject mapping CSV and preserve prior active mapping table
+                Toolkit->>Repo: Log line-level mapping validation details
+            end
+        end
+
+        Operator->>Toolkit: Import VM CSV with VMName and optional MobilityGroupNumber
+        loop Every imported VM
+            Toolkit->>SrcVC: Resolve VM name case-insensitively
+            alt VM is uniquely discovered
+                SrcVC-->>Toolkit: VM identity, power state, source placement, and hardware
+                Toolkit->>SrcVC: Detect vTPM with Get-VTpm
+                alt Get-VTpm is available and succeeds
+                    SrcVC-->>Toolkit: vTPM present or absent
+                else Cmdlet unavailable
+                    Toolkit->>SrcVC: Inspect VM hardware devices for virtual TPM
+                    SrcVC-->>Toolkit: vTPM present or absent
+                else Detection fails
+                    SrcVC-->>Toolkit: Detection error
+                    Toolkit->>Repo: Record fail-closed vTPM diagnostic
+                end
+                Toolkit->>SrcVC: Discover all VM network adapters and source backing IDs
+                SrcVC-->>Toolkit: Adapter, source network, backing identifier, MAC address
+                loop Every VM NIC
+                    alt Per-VM override already exists
+                        Toolkit->>Toolkit: Preserve per-VM destination selection
+                    else Imported mapping matches source name
+                        Toolkit->>Toolkit: Apply imported destination name and authoritative ID
+                    else Exact destination name exists
+                        Toolkit->>Toolkit: Apply automatic exact-name match
+                    else No valid match
+                        Toolkit->>Toolkit: Mark NIC mapping unresolved
+                    end
+                end
+            else VM is missing or ambiguous
+                SrcVC-->>Toolkit: No unique inventory object
+                Toolkit->>Toolkit: Preserve row for operator review
+            end
+        end
+
+        Toolkit-->>Operator: Display detailed scrollable VM Import Summary
+        Note over Operator,Toolkit: Red indicates missing, ambiguous, or failed vTPM detection. Gold indicates powered off.
+        Operator->>Toolkit: Select destination site, compute, datastore, folder, and migration type
+        Operator->>Toolkit: Select standard policy and vTPM policy
+        Operator->>Toolkit: Select disk format, default Same format as source
+        Toolkit->>Toolkit: Apply standard policy to non-vTPM VMs
+        Toolkit->>Toolkit: Apply vTPM policy to detected vTPM VMs
+        Operator->>Toolkit: Review or set per-VM placement, policy, disk, group, and NIC overrides
+        Operator->>Toolkit: Validate Phase I
+        loop Every included VM
+            Toolkit->>Toolkit: Validate VM state, vTPM result, group, placement, policy, disk, and every NIC
+        end
+        alt Any Phase I validation issue
+            Toolkit-->>Operator: Block CSV creation and display row-level errors
+            Toolkit->>Repo: Record validation failures
+        else All included VMs pass
+            Operator->>Toolkit: Create Mobility Group CSV
+            Toolkit->>Repo: Write authoritative Phase I CSV with vTPM, policy, disk, and mapping provenance
+            Toolkit-->>Operator: Report Phase I CSV location
+        end
+    end
+
+    rect rgb(239, 255, 242)
+        Note over Operator,Repo: Phase II - Restore, optionally revise, preview, and save drafts
+        Operator->>Toolkit: Import approved Phase I CSV
+        Toolkit->>DstVC: Refresh destination compute, storage, policy, and network inventory
+        DstVC-->>Toolkit: Current destination inventory
+        Toolkit->>HCX: Refresh destination network and topology context
+        HCX-->>Toolkit: Current sites, Service Mesh, and available network metadata
+        Toolkit->>Toolkit: Restore VM groups, placement, vTPM, policy, disk, and per-NIC mappings
+        Toolkit-->>Operator: Display expanded scrollable VM grid with frozen identifying columns
+
+        opt Approved destination changes are required after Phase I
+            Operator->>Toolkit: Expand optional Destination Settings
+            Operator->>Toolkit: Update compute, storage, standard policy, vTPM policy, or disk format
+            Operator->>Toolkit: Apply destination defaults to applicable non-overridden rows
+            Operator->>Toolkit: Set Phase II per-VM storage, policy, or disk overrides
+        end
+
+        Operator->>Toolkit: Set base group name, group count, migration, and switchover options
+        Operator->>Toolkit: Validate Phase II
+        Toolkit->>Toolkit: Verify topology, populated groups, included VMs, storage, policy, and network IDs
+        alt Phase II validation fails
+            Toolkit-->>Operator: Block Preview and Save and report failures
+        else Phase II validation passes
+            Operator->>Toolkit: Preview all selected Mobility Group payloads
+            loop Group 1 through selected group count
+                Toolkit->>Toolkit: Capture original Include state and select current group members
+                Toolkit->>SrcVC: Re-read authoritative VM, NIC, backing, and disk details
+                SrcVC-->>Toolkit: Current source workload details
+                Toolkit->>Toolkit: Build group defaults and per-VM migration intents
+                Toolkit->>Toolkit: Normalize host, cluster, datastore, and StoragePod IDs
+                Toolkit->>Repo: Write payload JSON and placement audit JSON
+            end
+            Toolkit->>Toolkit: Restore original Include state
+            Toolkit-->>Operator: Report preview success for every selected group
+        end
+
+        Operator->>Toolkit: Select Save Draft to HCX
+        Toolkit->>HCX: Refresh authentication before submission
+        HCX-->>Toolkit: Current authorization state
+        Toolkit-->>Operator: Display complete draft summary and request confirmation
+        loop Every successfully built Mobility Group
+            Toolkit->>HCX: Submit one Mobility Group draft payload
+            alt Draft request succeeds
+                HCX-->>Toolkit: Draft creation result
+                Toolkit->>Repo: Write request, response, and success log
+            else Authorization failure
+                HCX-->>Toolkit: Unauthorized or forbidden response
+                Toolkit->>HCX: Refresh authentication and retry once
+                HCX-->>Toolkit: Final draft creation result
+                Toolkit->>Repo: Write retry evidence and final result
+            else Other HCX failure
+                HCX-->>Toolkit: Error response
+                Toolkit->>Repo: Write sanitized request, response, and failure details
+            end
+        end
+        Toolkit-->>Operator: Display created-draft summary and active run-folder location
+        Operator->>HCX: Review each draft before starting migration activity
+    end
+
+    rect rgb(255, 248, 235)
+        Note over Operator,Repo: Application shutdown
+        Operator->>Toolkit: Close application
+        Toolkit->>SrcVC: Disconnect source vCenter session
+        Toolkit->>DstVC: Disconnect destination vCenter session
+        Toolkit->>HCX: Clear HCX session and authorization headers
+        Toolkit->>Toolkit: Clear password controls and in-memory credential state
+        Toolkit->>Repo: Stop transcript and finalize run evidence
+    end
 ```
+
+Standalone source: `VCF_9_1_HCX_Mobility_Group_Builder_Toolkit_Rev_2.2_Wiki_Wire_Workflow.mmd`.
+
+## Architecture Contracts
+
+### Automation host
+
+Runs the PowerShell 7 WPF interface, validates prerequisites, coordinates HCX and vCenter requests, constructs payloads, and organizes per-run evidence.
 
 ### Source HCX Manager
 
-Provides authentication, topology, direction, site-pair, Service Mesh, relevant inventory, and draft-creation operations.
+Provides the authenticated REST session, topology, direction, site-pair, Service Mesh context, relevant network information, and Mobility Group draft submission.
 
 ### Source vCenter
 
-Provides VM identity, power state, vTPM state, hardware, NICs, source network backing IDs, compute, folder, datastore, CPU, memory, and disk information.
+Provides case-insensitive VM resolution, power state, vTPM and hardware inventory, NICs, backing IDs, compute, folder, storage, CPU, memory, and disk information.
 
 ### Destination vCenter
 
-Provides hosts, clusters, datastores, StoragePods, folders, networks, and SPBM policies.
+Provides hosts, clusters, datastores, StoragePods, folders, networks, and SPBM storage policies.
 
 ### Evidence repository
 
-Each application launch creates an isolated run folder for logs, transcripts, debug artifacts, payloads, requests, responses, and placement audits.
+The active timestamped run folder receives operational, diagnostic, payload, request, response, and placement-audit evidence.
 
-## Phase I runbook
+## Phase I Operator Runbook
 
-### Launch
+### Connect and discover
 
-```powershell
-Set-Location C:\Script
-pwsh.exe -NoProfile -ExecutionPolicy Bypass -STA `
-    -File ".\VCF_9_1_HCX_Mobility_Group_Builder_Toolkit_Rev_2.2.ps1"
-```
+Launch the final Rev 2.2 script in an interactive PowerShell 7 STA session. Enter HCX and both vCenter credentials, connect, and confirm topology, direction, Service Mesh, and destination inventory.
 
-### Connect
+### Optional mapping CSV
 
-Enter source HCX, source vCenter, and destination vCenter details. Select **Connect and Load Inventory**. Confirm that automatic topology discovery reports Ready and that a direction and Service Mesh are shown.
+Use `SourceNetworkName,DestinationNetworkName`. Source-name comparison is case-insensitive. Destination names must resolve uniquely against current inventory. Duplicate, conflicting, missing, unresolved, and ambiguous records are rejected before replacing the active mapping table.
 
-### Optional network-mapping CSV
+### Import VMs
 
-Use this file when source and destination network names are different:
+Use `VMName` or `Name`; `MobilityGroupNumber` is optional. The toolkit preserves missing and powered-off rows for review and displays a detailed scrollable summary.
 
-```csv
-SourceNetworkName,DestinationNetworkName
-Legacy-App-Network,New-App-Network
-Legacy-Database-Network,New-Database-Network
-```
+### Automatic vTPM
 
-The file can be loaded before or after the VM CSV.
+Live source-vCenter inventory is authoritative. Detection uses `Get-VTpm`, then VM hardware inspection. Detection failure is fail-closed.
 
-Validation rejects:
+### Global and per-VM settings
 
-- Missing columns or values.
-- Duplicate source network entries.
-- Conflicting destinations for one source.
-- Destination names missing from current inventory.
-- Destination names resolving to multiple distinct objects.
+Set destination site, compute, datastore or datastore cluster, standard policy, folder, migration type, vTPM policy, and disk format. Disk format defaults to Same format as source. Per-VM policy selections become protected overrides.
 
-Precedence:
+### Network precedence
 
 ```text
 Per-VM Override
@@ -85,385 +250,106 @@ Automatic Exact Match
 Unresolved
 ```
 
-### VM import CSV
+### Validate and export
 
-```csv
-VMName,MobilityGroupNumber
-appserver01,1
-secureapp01,2
-```
+Validation covers VM identity and state, vTPM result, group allocation, placement, effective policy, disk format, and every NIC. CSV creation is blocked until all included rows pass.
 
-VM matching is case-insensitive. vTPM is not supplied by the CSV.
+## Phase I CSV Contract
 
-### VM Import Summary
+Principal fields include VM identity, power state, source placement, destination placement, Mobility Group number, automatic vTPM result and source, effective policy and assignment, disk format and source, validation state, mapping-file path, and `DestinationNetworkMappingsJson`.
 
-The detailed popup supports large batches through vertical scrolling and row virtualization. Findings include:
+The mapping JSON preserves adapter, source network name and ID, destination network name, ID and type, match status, match detail, and mapping source.
 
-- Present and powered on.
-- Powered off, highlighted in gold.
-- Missing, highlighted in red.
-- Ambiguous, highlighted in red.
-- vTPM detection failed, highlighted in red.
+## Phase II Operator Runbook
 
-Import continues, but validation remains fail-closed.
+### Restore
 
-### Global Destination Settings
+Import the approved Phase I CSV. Phase II restores group, placement, vTPM, policy, disk, and network values.
 
-Configure:
+### Optional destination changes
 
-- Destination Site.
-- Compute.
-- Datastore or Datastore Cluster.
-- Standard Storage Policy.
-- Folder.
-- Migration Type.
-- vTPM Storage Policy.
-- Disk Format.
-
-Disk Format defaults to **Same format as source**.
-
-### Per-VM review
-
-Review:
-
-- Include state.
-- Mobility Group number.
-- VM inventory status.
-- vTPM status and detection result.
-- Source placement.
-- Destination compute and folder.
-- Destination datastore or datastore cluster.
-- Effective storage policy and assignment source.
-- Disk format.
-- All NIC mappings.
-
-### Phase I validation
-
-Validation checks each included VM for identity, group number, destination selections, effective policy, disk format, vTPM status, and every NIC mapping. Any relevant configuration change invalidates the previous pass.
-
-## Automatic vTPM contract
-
-### Authoritative source
-
-Live source-vCenter inventory is authoritative.
-
-### Detection order
-
-1. `Get-VTpm`.
-2. VM hardware-device inspection.
-
-### Fail-closed behavior
-
-A failed or unknown result is not converted to zero. The VM stays imported, but an included row cannot pass validation.
-
-### Policy assignment
-
-- vTPM detected: vTPM policy.
-- vTPM not present: standard policy.
-- Operator-selected effective policy: per-VM override.
-
-Reapplying global settings does not cross-assign standard and vTPM policies and does not overwrite explicit per-VM policy overrides.
-
-## Network-mapping contract
-
-### Match source
-
-Source network names are matched case-insensitively.
-
-### Destination resolution
-
-Destination names from the mapping CSV are resolved against live destination inventory before the mapping table becomes active.
-
-### Per-NIC evidence
-
-The Phase I output retains:
-
-- Adapter.
-- SourceNetworkName and SourceNetworkId.
-- DestinationNetworkName and DestinationNetworkId.
-- DestinationNetworkType.
-- MatchStatus.
-- MatchDetail.
-- MappingSource.
-
-### Clear behavior
-
-Clearing the mapping CSV returns applicable imported mappings to automatic exact-name matching. Existing per-VM overrides remain authoritative.
-
-## Storage-policy contract
-
-### Standard policy
-
-Applies to VMs without vTPM unless an individual override exists.
-
-### vTPM policy
-
-Applies to detected vTPM VMs unless an individual override exists. The operator is responsible for selecting an approved encryption-capable policy.
-
-### Assignment labels
-
-- Standard Global.
-- vTPM Global.
-- Per-VM Override.
-- Phase II Per-VM Override.
-
-### Phase II preservation
-
-Phase II imports the effective policy from Phase I. Optional bulk changes do not overwrite Phase II per-VM policy overrides.
-
-## Disk-format contract
-
-Available values:
-
-- Same format as source.
-- Thin Provision.
-- Thick Provision Lazy Zeroed.
-- Thick Provision Eager Zeroed.
-
-Default and legacy-CSV fallback:
-
-```text
-Same format as source
-```
-
-Payload value:
-
-```text
-sameAsSource
-```
-
-Precedence:
-
-1. Phase II per-VM override.
-2. Phase I exported value.
-3. Same format as source fallback.
-
-## Phase II runbook
-
-### Import
-
-Select **Import CSV** and choose the approved Phase I output. The toolkit restores the validated selections.
-
-### Group naming
-
-Provide a Base Group Name and group count. Generated names use a two-digit suffix. Every selected group must contain at least one originally included VM.
-
-### Optional Destination Settings
-
-The section is collapsed by default. Expand it only to change compute, storage, standard policy, vTPM policy, or disk format after Phase I.
+Destination Settings are collapsed by default. Expand the section only for approved changes to compute, storage, standard policy, vTPM policy, or disk format.
 
 ### VM grid
 
-The grid supports:
+The grid supports multiple visible rows, vertical and horizontal scrolling, row virtualization, frozen identifying columns, and per-VM storage, policy, and disk overrides.
 
-- Multiple visible rows.
-- Vertical and horizontal scrolling.
-- Row virtualization.
-- Frozen identifying columns.
-- Per-VM destination storage.
-- Per-VM effective storage policy.
-- Per-VM disk format.
+### Validate and preview
 
-### Migration settings
+Phase II verifies current topology, populated groups, source and destination context, included workload count, destination storage, effective policy, and network IDs. Preview builds all groups locally and restores the original Include state after iteration.
 
-Review Retain MAC, virtual-hardware and tools upgrades, custom attributes, vCenter tags, ISO handling, security tags, and switchover behavior.
+### Submit
 
-### Validate
+Before submission, authentication is refreshed. Authorization failure triggers one refresh and retry. Drafts are submitted sequentially only after all selected local payloads build successfully.
 
-Phase II validates current HCX topology, source and destination sites, group population, included VM count, storage, effective policy, and network IDs.
-
-### Preview
-
-Preview builds every selected group locally and saves evidence without submitting drafts.
-
-### Save
-
-The save workflow requires all local payloads to build first. It then refreshes authentication, displays the complete summary, and submits drafts sequentially.
-
-## Mobility Group allocation
-
-- Valid groups: 1 through 50.
-- Group numbers are stored per VM.
-- Group count must match populated groups.
-- Original Include states are captured before iteration.
-- Temporary selection is restored in a `finally` block.
-
-## Placement contracts
-
-### Compute
+## Placement Contracts
 
 ```text
-host       host-<integer>
-cluster    domain-c<integer>
+Compute:
+  host       host-<integer>
+  cluster    domain-c<integer>
+
+Storage:
+  datastore  datastore-<integer>
+  storagepod group-p<integer>
 ```
 
-### Storage
+A standard VM can inherit group-default storage. Detected vTPM workloads and explicit per-VM policy exceptions can carry per-VM storage objects.
 
-```text
-datastore  datastore-<integer>
-storagepod group-p<integer>
-```
+## Disk Format Contract
 
-### Inheritance
+Available values are Same format as source, Thin Provision, Thick Provision Lazy Zeroed, and Thick Provision Eager Zeroed. Precedence is Phase II per-VM override, Phase I exported value, then Same format as source fallback.
 
-A standard VM can inherit group-default storage. vTPM or explicit policy exceptions can carry per-VM storage information.
+## Logging and Audit Contract
 
-## Payload construction
+Run folder pattern: `HCX91-MobilityCSV-Run-YYYYMMDD-HHMMSS`.
 
-Each payload includes:
+Expected evidence can include:
 
-- Group name.
-- Source and destination resources.
-- Migration type.
-- Service Mesh ID.
-- Transfer and switchover settings.
-- Compute placement.
-- Default storage and policy.
-- Disk provisioning.
-- Group network mappings.
-- Per-VM intents and NIC mappings.
+- Main operational log.
+- PowerShell transcript.
+- Debug-Artifacts.
+- Per-group payload JSON.
+- HCX request and response JSON.
+- Host and StoragePod audit JSON.
+- Compute-ID normalization audit JSON.
 
-Consistency checks compare expected mapping pairs, group-default mapping count, per-VM NIC mappings, and included VM count.
+Host and StoragePod audit files remain in the active run folder rather than the script root.
 
-## Logging, audit, and run folders
+## Credential Lifecycle
 
-Run folder pattern:
+Credentials remain in password controls while the application is open to support reconnect, validation, authentication refresh, and draft submission. Closing the application clears password controls, connected sessions, HCX session state, and authorization headers. Passwords are not intended to be exported to connection profiles, CSV, payloads, or audit files.
 
-```text
-HCX91-MobilityCSV-Run-YYYYMMDD-HHMMSS
-```
+## Recovery Workflow
 
-Typical evidence:
-
-```text
-HCX91-MobilityCSV-*.log
-HCX91-PowerShell-Transcript-*.log
-Debug-Artifacts\*.json
-HCX91-<Group>-Payload.json
-HCX91-<Group>-Request.json
-HCX91-<Group>-Response.json
-HCX91-Host-StoragePod-Audit-*.json
-HCX91-ComputeId-Normalization-*.json
-```
-
-Host and StoragePod audit JSON is written to the active run folder.
-
-## Credential lifecycle
-
-### While open
-
-Password controls retain values to support reconnect, validation, authentication refresh, and submission.
-
-### On close
-
-The application clears all password controls, disconnects sessions, stops the transcript, and clears HCX session and authorization state.
-
-### Export restrictions
-
-Passwords are not written to the connection profile, Phase I CSV, payload, or intended audit output.
+1. Preserve the complete run folder and approved input files.
+2. Review validation, transcript, and debug evidence.
+3. Correct inventory, placement, policy, mapping, or authentication issues.
+4. Relaunch and reconnect.
+5. Re-import the approved files.
+6. Validate both phases.
+7. Preview every selected group.
+8. Save only after complete preview success.
 
 ## Troubleshooting
 
-### Parser error at a CSV line message
+- **Parser error near a colon:** use `${line}:` rather than `$line:`.
+- **Mapping CSV rejected:** remove duplicates or conflicts and confirm each destination exists uniquely.
+- **Mapping not applied:** verify the VM NIC source name matches the CSV source name.
+- **vTPM unknown:** review source-vCenter permissions and hardware-read results.
+- **Incorrect policy:** review vTPM status, effective policy, assignment source, and overrides.
+- **Compressed Phase II grid:** maximize the application and keep optional Destination Settings collapsed.
+- **Audit JSON in root:** verify the final Rev 2.2 script and active run-folder permissions.
+- **Passwords clear too early:** verify the final Rev 2.2 script is running.
 
-Use braces when a variable is followed by a colon:
+## Security and Change Management
 
-```powershell
-"CSV line ${line}: $($resolved.Detail)"
-```
+Run from an approved administrative workstation, restrict write access, store only sanitized examples, retain the prior release, preview all payloads, review every draft, and follow approved application, rollback, network, capacity, and stakeholder validation processes.
 
-### Mapping CSV is rejected
+## Rev 2.2 Release Notes
 
-Ensure each source appears once and every destination name exists uniquely in current inventory.
+The final release adds automatic vTPM discovery, vTPM-aware policy assignment, per-VM storage controls, detailed import findings, large-batch scrolling and virtualization, Same format as source defaults, optional validated network mappings, Phase II usability improvements, credential resiliency, run-folder audit organization, and HCX authentication refresh and retry behavior.
 
-### Imported mapping does not apply
+## Recommended Repository Practices
 
-Confirm that the VM NIC's source network name matches the source name in the mapping CSV. Matching is case-insensitive but otherwise exact.
-
-### Per-VM mapping changes unexpectedly
-
-Use the final Rev 2.2 release. Per-VM override is the highest-precedence mapping source.
-
-### vTPM is unknown
-
-Review source-vCenter permissions and the run log. Unknown status blocks validation.
-
-### A vTPM VM has the standard policy
-
-Review vTPM detection, selected vTPM policy, effective policy, assignment source, and per-VM override state.
-
-### Phase II grid is compressed
-
-Maximize the window, keep Destination Settings collapsed, and use the grid scrollbars.
-
-### Same format as source is missing
-
-Confirm that the final Rev 2.2 file is running. It is the expected default in both phases.
-
-### Audit files appear in root
-
-Confirm that the active run folder is writable and the final Rev 2.2 script is in use.
-
-### Passwords clear before application close
-
-Confirm the final Rev 2.2 script is running. Passwords should clear during application shutdown.
-
-## Recovery workflow
-
-1. Preserve the complete run folder.
-2. Preserve the approved Phase I CSV and optional mapping CSV.
-3. Review validation, transcript, and debug artifacts.
-4. Correct inventory, placement, policy, or mapping input.
-5. Relaunch and reconnect.
-6. Re-import the approved inputs.
-7. Validate both phases.
-8. Preview every group.
-9. Save only after complete preview success.
-
-## Security and change management
-
-- Use an approved administrative workstation.
-- Restrict write access to scripts and evidence.
-- Never commit passwords.
-- Treat CSV, mapping, payload, log, audit, endpoint, and infrastructure-ID data as sensitive.
-- Validate changes in nonproduction.
-- Retain the prior release for rollback.
-- Review every draft before migration execution.
-- Follow approved change, rollback, stakeholder, and application-validation procedures.
-
-## Release notes
-
-### Rev 2.2
-
-- Final release name: `VCF_9_1_HCX_Mobility_Group_Builder_Toolkit_Rev_2.2.ps1`.
-- Automatic source-vCenter vTPM detection.
-- No manual vTPM input column.
-- Standard and vTPM storage-policy defaults.
-- Effective per-VM policy display, validation, override, and export.
-- Phase II vTPM and per-VM storage controls.
-- Detailed, scrollable, color-coded VM import summary.
-- Large-batch row virtualization.
-- Same format as source default in both phases.
-- Phase I disk-format selection and CSV handoff.
-- Optional source-to-destination network-mapping CSV.
-- Duplicate, conflict, unresolved, and ambiguous mapping validation.
-- Mapping precedence, provenance, clear, example, and per-VM override behavior.
-- PowerShell interpolation correction for mapping validation.
-- Collapsible optional Phase II Destination Settings.
-- Expanded virtualized Phase II VM grid with independent scrollbars and frozen columns.
-- Application-lifetime password retention with purge on close.
-- Host and StoragePod audit routing to the active run folder.
-- Automatic topology, direction, site-pair, and Service Mesh discovery.
-- Multi-group preview, evidence, and sequential HCX draft submission.
-
-## Repository practices
-
-- Use `README.md` for the repository landing page.
-- Use `Wiki.md` for the GitHub Wiki home page.
-- Protect the default branch.
-- Require script review.
-- Run a full PowerShell parser check in CI.
-- Use PSScriptAnalyzer where allowed.
-- Publish synthetic examples only.
-- Tag the release as `rev-2.2`.
-- Attach the exact released script and checksum.
+Use `README.md` as the repository landing page, `Wiki.md` as the GitHub Wiki source, protect the default branch, require PowerShell review, run parser validation in CI, use PSScriptAnalyzer where allowed, publish only synthetic examples, tag the release `rev-2.2`, and attach the exact released script and checksum.
